@@ -1,0 +1,40 @@
+from faster_whisper import decode_audio
+
+SAMPLE_RATE = 16000
+PATHUMMA_LANGS = {"th", "en"}
+
+
+def _whisper_text(whisper, audio, language, vad):
+    segments, info = whisper.transcribe(audio, language=language, vad_filter=vad)
+    # segments is a lazy generator: decode/OOM errors surface during this join
+    return " ".join(s.text.strip() for s in segments), info
+
+
+def pathumma_transcribe(model, audio) -> str:
+    result = model.transcribe([audio])[0]
+    return getattr(result, "text", result)  # NeMo returns Hypothesis objects or plain strings by version
+
+
+def transcribe_file(whisper, path, language=None, vad=True, pathumma=None) -> dict:
+    audio = decode_audio(str(path), sampling_rate=SAMPLE_RATE)  # decoded once, shared by both models
+    if pathumma is None:
+        text, info = _whisper_text(whisper, audio, language, vad)
+        lang, prob, engine = info.language, info.language_probability, "whisper"
+    else:
+        if language:
+            lang, prob = language, None
+        else:
+            lang, prob, _ = whisper.detect_language(audio, vad_filter=vad)  # same VAD as whisper engine, so detection matches
+        if lang in PATHUMMA_LANGS:
+            text, engine = pathumma_transcribe(pathumma, audio), "pathumma"
+        else:
+            text, _ = _whisper_text(whisper, audio, lang, vad)
+            engine = "whisper"
+    return {
+        "detected_lang": lang,
+        "probability": None if language else round(prob, 4),
+        "is_english": lang == "en",
+        "duration": round(len(audio) / SAMPLE_RATE, 2),
+        "engine": engine,
+        "transcription": text,
+    }

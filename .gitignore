@@ -1,0 +1,21 @@
+# Environments / caches
+.venv/
+__pycache__/
+*.pyc
+model_cache/
+.DS_Store
+
+# Audio and transcripts are private data — never commit
+audio/
+audio_files/
+smoke/
+smoke-out/
+output/
+results/
+*.mp3
+*.wav
+*.m4a
+*.flac
+*.ogg
+*.mp4
+*.csv

@@ -1,0 +1,141 @@
+import csv
+import io
+import tempfile
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import main
+import transcriber
+
+
+class Audio(list):
+    """Fake decoded audio: 2 s of silence tagged with its file name."""
+
+    def __init__(self, path):
+        super().__init__([0.0] * transcriber.SAMPLE_RATE * 2)
+        self.name = Path(path).name
+
+
+class FakeWhisper:
+    def __init__(self, langs, fail=()):
+        self.langs, self.fail, self.calls = langs, set(fail), []
+
+    def transcribe(self, audio, language=None, vad_filter=True):
+        self.calls.append(audio.name)
+        if audio.name in self.fail:
+            raise RuntimeError("Failed to decode audio")
+        info = SimpleNamespace(language=language or self.langs[audio.name], language_probability=0.99837)
+        return [SimpleNamespace(text=" สวัสดี "), SimpleNamespace(text="ครับ")], info
+
+    def detect_language(self, audio, vad_filter=False):
+        return self.langs[audio.name], 0.99837, []
+
+
+class FakePathumma:
+    def __init__(self):
+        self.calls = []
+
+    def transcribe(self, audios):
+        self.calls.append(audios[0].name)
+        return [SimpleNamespace(text="ภาษาไทย")]
+
+
+def make_input(tmp, names):
+    (tmp / "in").mkdir()
+    for name in names:
+        (tmp / "in" / name).write_bytes(b"")
+
+
+def run(tmp, whisper, pathumma=None, extra=(), out="r.csv"):
+    argv = ["-i", str(tmp / "in"), "-o", str(tmp / "out" / out), *extra]
+    with patch.object(transcriber, "decode_audio", side_effect=lambda p, sampling_rate: Audio(p)), \
+         patch.object(main, "load_whisper", return_value=whisper), \
+         patch.object(main, "load_pathumma", return_value=pathumma), \
+         redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        return main.main(argv)
+
+
+def read_rows(path):
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def test_batch_and_resume():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        make_input(tmp, ["a.mp3", "b.MP3", "c.mp3", "notes.txt"])
+        langs = {"a.mp3": "th", "b.MP3": "en", "c.mp3": "th"}
+        out = tmp / "out" / "r.csv"
+
+        w = FakeWhisper(langs, fail={"b.MP3"})
+        assert run(tmp, w) == 1
+        assert w.calls == ["a.mp3", "b.MP3", "c.mp3"]  # batch continues past the error
+        assert out.read_bytes().startswith(b"\xef\xbb\xbf")
+        rows = read_rows(out)
+        assert [r["status"] for r in rows] == ["success", "error", "success"]
+        assert rows[0] == {
+            "file_name": "a.mp3", "status": "success", "detected_lang": "th",
+            "probability": "0.9984", "is_english": "false", "duration": "2.00",
+            "engine": "whisper", "transcription": "สวัสดี ครับ", "error": "",
+        }
+        assert rows[1]["error"] == "Failed to decode audio"
+        assert rows[1]["engine"] == ""
+
+        w2 = FakeWhisper(langs)
+        assert run(tmp, w2) == 0
+        assert w2.calls == ["b.MP3"]  # only the failed file is redone
+        rows = read_rows(out)
+        assert sorted(r["file_name"] for r in rows) == ["a.mp3", "b.MP3", "c.mp3"]
+        assert all(r["status"] == "success" for r in rows)
+        assert rows[-1]["is_english"] == "true"
+
+        w3 = FakeWhisper(langs)
+        assert run(tmp, w3) == 0  # nothing to do
+        assert w3.calls == []
+
+
+def test_forced_language_has_no_probability():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        make_input(tmp, ["a.mp3"])
+        assert run(tmp, FakeWhisper({"a.mp3": "en"}), extra=["--language", "th"]) == 0
+        row = read_rows(tmp / "out" / "r.csv")[0]
+        assert row["detected_lang"] == "th"
+        assert row["probability"] == ""
+
+
+def test_header_mismatch_leaves_file_untouched():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        make_input(tmp, ["a.mp3"])
+        out = tmp / "out" / "r.csv"
+        out.parent.mkdir()
+        out.write_text("a,b\n1,2\n", encoding="utf-8")
+        before = out.read_bytes()
+        assert run(tmp, FakeWhisper({"a.mp3": "th"})) == 1
+        assert out.read_bytes() == before
+
+
+def test_pathumma_routes_th_en_and_falls_back_to_whisper():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        make_input(tmp, ["ja.mp3", "th.mp3"])
+        w, pt = FakeWhisper({"ja.mp3": "ja", "th.mp3": "th"}), FakePathumma()
+        assert run(tmp, w, pt, extra=["--engine", "pathumma"]) == 0
+        rows = {r["file_name"]: r for r in read_rows(tmp / "out" / "r.csv")}
+        assert rows["th.mp3"]["engine"] == "pathumma"
+        assert rows["th.mp3"]["transcription"] == "ภาษาไทย"
+        assert rows["th.mp3"]["probability"] == "0.9984"
+        assert rows["ja.mp3"]["engine"] == "whisper"
+        assert rows["ja.mp3"]["detected_lang"] == "ja"
+        assert pt.calls == ["th.mp3"]
+        assert w.calls == ["ja.mp3"]  # whisper only transcribes the fallback file
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print(f"ok {name}")

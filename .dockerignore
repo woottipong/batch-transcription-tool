@@ -1,0 +1,6 @@
+# Build context = only what the Dockerfile copies
+*
+!requirements.txt
+!requirements-pathumma.txt
+!main.py
+!transcriber.py
