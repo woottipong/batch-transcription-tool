@@ -134,6 +134,37 @@ def test_pathumma_routes_th_en_and_falls_back_to_whisper():
         assert w.calls == ["ja.mp3"]  # whisper only transcribes the fallback file
 
 
+def test_pathumma_long_audio_uses_local_attention_then_restores():
+    class Model:
+        def __init__(self, fail=False):
+            self.fail, self.modes = fail, []
+
+        def change_attention_model(self, mode, context):
+            self.modes.append((mode, context))
+
+        def transcribe(self, audios):
+            if self.fail:
+                raise RuntimeError("out of memory")
+            return [SimpleNamespace(text="ok")]
+
+    short = [0.0] * transcriber.SAMPLE_RATE * 10
+    long = [0.0] * transcriber.SAMPLE_RATE * (transcriber.LONG_AUDIO_SEC + 1)
+
+    m = Model()
+    assert transcriber.pathumma_transcribe(m, short) == "ok"
+    assert m.modes == []  # short files keep full attention
+
+    assert transcriber.pathumma_transcribe(m, long) == "ok"
+    assert m.modes == [("rel_pos_local_attn", [128, 128]), ("rel_pos", [-1, -1])]
+
+    m = Model(fail=True)
+    try:
+        transcriber.pathumma_transcribe(m, long)
+    except RuntimeError:
+        pass
+    assert m.modes[-1] == ("rel_pos", [-1, -1])  # restored even when transcription fails
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

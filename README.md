@@ -123,9 +123,9 @@ model_cache/    ← model ที่ดาวน์โหลดแล้ว (เ�
 
 ### 4. รัน
 
-ต้อง `cd` อยู่ในโฟลเดอร์ที่มี `audio_files/`, `results/`, `model_cache/` ก่อนรัน ครั้งแรกจะดาวน์โหลด model (`large-v3-turbo` ~1.6 GB) ลง `model_cache/`
+ต้อง `cd` อยู่ในโฟลเดอร์ที่มี `audio_files/`, `results/`, `model_cache/` ก่อนรัน ครั้งแรกจะดาวน์โหลด model (`large-v3` ~3 GB) ลง `model_cache/`
 
-**Whisper** (`large-v3-turbo`) — ไม่ต้องใส่ argument ต่อท้าย
+**Whisper** (`large-v3`) — ไม่ต้องใส่ argument ต่อท้าย
 
 Windows (PowerShell):
 
@@ -144,13 +144,13 @@ docker run --rm --gpus all -v "$(pwd)/model_cache:/root/.cache/huggingface" -v "
 Windows (PowerShell):
 
 ```powershell
-docker run --rm --gpus all -v "${PWD}\model_cache:/root/.cache/huggingface" -v "${PWD}\audio_files:/data/input" -v "${PWD}\results:/data/output" batch-transcriber -i /data/input -o /data/output/result.csv --engine pathumma --model large-v3-turbo --device cuda --compute-type float16
+docker run --rm --gpus all -v "${PWD}\model_cache:/root/.cache/huggingface" -v "${PWD}\audio_files:/data/input" -v "${PWD}\results:/data/output" batch-transcriber -i /data/input -o /data/output/result.csv --engine pathumma --model large-v3 --device cuda --compute-type float16
 ```
 
 Linux:
 
 ```bash
-docker run --rm --gpus all -v "$(pwd)/model_cache:/root/.cache/huggingface" -v "$(pwd)/audio_files:/data/input" -v "$(pwd)/results:/data/output" batch-transcriber -i /data/input -o /data/output/result.csv --engine pathumma --model large-v3-turbo --device cuda --compute-type float16
+docker run --rm --gpus all -v "$(pwd)/model_cache:/root/.cache/huggingface" -v "$(pwd)/audio_files:/data/input" -v "$(pwd)/results:/data/output" batch-transcriber -i /data/input -o /data/output/result.csv --engine pathumma --model large-v3 --device cuda --compute-type float16
 ```
 
 ผลลัพธ์อยู่ที่ `results\result.csv` (Windows) หรือ `results/result.csv` (Linux)
@@ -164,7 +164,7 @@ docker run --rm --gpus all -v "$(pwd)/model_cache:/root/.cache/huggingface" -v "
 | `could not select device driver "" with capabilities: [[gpu]]` | Docker มองไม่เห็น GPU — Windows: อัปเดต NVIDIA driver และเปิด WSL 2 backend ใน Docker Desktop; Linux: ติดตั้ง NVIDIA Container Toolkit แล้ว restart Docker |
 | `[FATAL] Failed to load model: ... CUDA driver version is insufficient` | NVIDIA driver เก่ากว่า CUDA 12.6 — อัปเดต driver |
 | container หยุดเอง / `Killed` ตอนโหลด model (Windows) | WSL ได้ RAM ไม่พอ — ดูหัวข้อถัดไป |
-| ไฟล์ยาว ๆ เป็นแถว `error` ข้อความมี `out of memory` | หน่วยความจำ GPU ไม่พอสำหรับไฟล์นั้น — ใช้ `--engine whisper` กับไฟล์นั้น หรือตัดไฟล์ให้สั้นลง |
+| ไฟล์ยาว ๆ เป็นแถว `error` ข้อความมี `out of memory` | หน่วยความจำ GPU ไม่พอสำหรับไฟล์นั้น — ลอง `--compute-type int8_float16` ใช้ `--engine whisper` กับไฟล์นั้น หรือตัดไฟล์ให้สั้นลง |
 | ทุกไฟล์ขึ้น `Nothing to do` | CSV เดิมใน `results/` ทำครบแล้ว — ลบไฟล์หรือเปลี่ยนชื่อ `-o` ถ้าต้องการทำใหม่ |
 
 **เพิ่ม RAM ให้ WSL (Windows):** Docker Desktop ให้ WSL ใช้ RAM ได้ราวครึ่งหนึ่งของเครื่อง ถ้าไม่พอ สร้างไฟล์ `%UserProfile%\.wslconfig`:
@@ -197,10 +197,18 @@ wsl --shutdown
 
 ค่าที่แนะนำ:
 
-| เครื่อง | ตัวเลือก |
+| สถานการณ์ | ตัวเลือก |
 |---|---|
-| Mac | ค่าเริ่มต้น (ไม่ต้องใส่อะไร) |
-| GPU server | `--model large-v3-turbo --device cuda --compute-type float16` |
+| Mac (ทดสอบ) | ค่าเริ่มต้น (ไม่ต้องใส่อะไร) |
+| GPU — ไฟล์ไทยเป็นหลัก (แม่นที่สุด) | `--engine pathumma --model large-v3 --device cuda --compute-type float16` |
+| GPU — หลายภาษา | `--engine whisper --model large-v3 --device cuda --compute-type float16` |
+| GPU — มั่นใจว่าเป็นภาษาไทยทุกไฟล์ | เพิ่ม `--language th` (ไม่ต้องตรวจภาษา กันตรวจผิด แต่ `probability` จะว่าง) |
+| GPU — VRAM ไม่พอ (< 8 GB) | เปลี่ยนเป็น `--compute-type int8_float16` (ใช้หน่วยความจำราวครึ่งหนึ่ง แม่นยำลดลงเล็กน้อย) |
+| GPU — ต้องการความเร็วมากกว่าความแม่น | `--model large-v3-turbo` (เร็วกว่าหลายเท่า แต่ภาษาไทยแม่นน้อยกว่า `large-v3`) |
+
+- `--model` คือ Whisper ที่ใช้ถอดเสียง และในโหมด `pathumma` ยังใช้ตรวจภาษาด้วย — model ใหญ่ตรวจภาษาแม่นกว่า ไฟล์จึงถูกส่งไป engine ถูกตัว
+- เปิด `--vad` ไว้ (ค่าเริ่มต้น) — ตัดเสียงรอสาย/ช่วงเงียบ ลดข้อความมั่วและตรวจภาษาแม่นขึ้น
+- VRAM โดยประมาณ: `large-v3` float16 ~4–5 GB, โหมด `pathumma` ใช้เพิ่มอีก ~2 GB ขึ้นไปตามความยาวไฟล์ — แนะนำ GPU 8 GB ขึ้นไป
 
 ---
 
@@ -250,7 +258,7 @@ call_003.mp3,error,,,,,,,"Invalid data found when processing input"
 
 - ตรวจภาษาจากช่วงต้นไฟล์ (~30 วินาที) — ไฟล์ที่ขึ้นต้นด้วยภาษาอื่น หรือภาษาอังกฤษสำเนียงเฉพาะ อาจถูกระบุเป็นภาษาอื่น และในโหมด `pathumma` จะถูกส่งให้ Whisper ถอดแทน
 - Excel แสดงได้สูงสุด 32,767 ตัวอักษรต่อช่อง — ไฟล์เสียงยาวมาก ข้อความอาจถูกตัดเมื่อเปิดใน Excel (ไฟล์ CSV ยังครบ)
-- `--engine pathumma` โหลด 2 model พร้อมกัน ใช้หน่วยความจำ GPU มากขึ้น — ไฟล์ที่ยาวมากอาจ error เพราะหน่วยความจำไม่พอ
+- `--engine pathumma` โหลด 2 model พร้อมกัน ใช้หน่วยความจำมากขึ้น — ไฟล์ยาวเกิน 5 นาที Pathumma จะสลับไปโหมดประหยัดหน่วยความจำ (local attention) อัตโนมัติ ความแม่นยำอาจลดลงเล็กน้อยสำหรับไฟล์เหล่านั้น
 
 ## Tests
 

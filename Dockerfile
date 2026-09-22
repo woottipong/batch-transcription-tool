@@ -12,4 +12,4 @@ RUN pip install --no-cache-dir -r requirements-pathumma.txt
 COPY main.py transcriber.py ./
 ENTRYPOINT ["python", "main.py"]
 CMD ["--input", "/data/input", "--output", "/data/output/result.csv", \
-     "--model", "large-v3-turbo", "--device", "cuda", "--compute-type", "float16"]
+     "--model", "large-v3", "--device", "cuda", "--compute-type", "float16"]

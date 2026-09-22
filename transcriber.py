@@ -2,6 +2,8 @@ from faster_whisper import decode_audio
 
 SAMPLE_RATE = 16000
 PATHUMMA_LANGS = {"th", "en"}
+# Pathumma's full attention needs memory quadratic in length: an 11.6-min call filled 19 GB of swap on CPU
+LONG_AUDIO_SEC = 300
 
 
 def _whisper_text(whisper, audio, language, vad):
@@ -11,7 +13,14 @@ def _whisper_text(whisper, audio, language, vad):
 
 
 def pathumma_transcribe(model, audio) -> str:
-    result = model.transcribe([audio])[0]
+    long = len(audio) > LONG_AUDIO_SEC * SAMPLE_RATE
+    if long:  # local attention: linear memory, slight accuracy cost, so short files keep full attention
+        model.change_attention_model("rel_pos_local_attn", [128, 128])
+    try:
+        result = model.transcribe([audio])[0]
+    finally:
+        if long:
+            model.change_attention_model("rel_pos", [-1, -1])
     return getattr(result, "text", result)  # NeMo returns Hypothesis objects or plain strings by version
 
 
