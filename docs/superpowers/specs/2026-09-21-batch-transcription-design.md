@@ -65,10 +65,14 @@ def transcribe_file(whisper, path, language=None, vad=True, pathumma=None) -> di
 
 `pathumma_transcribe(model, audio) -> str` เรียก `model.transcribe([audio])` แล้วดึงข้อความจากผลลัพธ์ตัวแรก (NeMo 2.x คืน `Hypothesis` ที่มี `.text`; รูปแบบผลลัพธ์ต่างกันตามเวอร์ชัน — ต้องยืนยันตอน implement)
 
+- เรียกด้วย `verbose=False` — ไม่แสดง progress bar ของ NeMo ทุกไฟล์ (console มี progress ต่อไฟล์ของ `main.py` อยู่แล้ว)
+- บน CUDA ครอบด้วย `torch.autocast` เป็น bf16 (ถ้า GPU รองรับ) ไม่งั้น fp16 — เร็วขึ้นราว 2 เท่าและใช้ VRAM น้อยลง; NeMo ปิด autocast ใน mel preprocessor เอง (STFT ยังเป็น fp32); ตัดสินจาก `model.device` ไม่เพิ่ม parameter ให้ `transcribe_file()`; `torch` import ใน branch นี้เท่านั้น (มากับ NeMo) — บน CPU รัน fp32 เหมือนเดิม; ยังไม่ได้ยืนยันความแม่นบน GPU จริง
+
 - ไม่จับ exception — ผู้เรียก (CLI หรือ UI ในอนาคต) ตัดสินใจเอง
 - คืน type จริง (`bool`, `float`, `None`); การแปลงเป็นข้อความ CSV เป็นหน้าที่ของ `main.py`
 - เมื่อบังคับภาษา (`--language th`): `detected_lang` = ภาษาที่บังคับ, `probability` = `None`; กับ engine pathumma จะไม่เรียก `detect_language()` และ route ตามภาษาที่บังคับ
 - `detect_language()` ใช้ ~30 วินาทีแรก และใช้ VAD ตาม `--vad` เหมือน engine whisper — ไม่งั้นเสียงเรียก/ความเงียบช่วงต้นทำให้ confidence ต่ำกว่า (ยืนยันกับไฟล์จริง: 0.76 → 0.90)
+- ส่งให้ `detect_language()` แค่ `LANG_DETECT_SEC` (120 วินาที) แรก — Whisper ใช้เสียงพูดแค่ ~30 วินาทีอยู่แล้ว การรัน VAD ทั้งไฟล์ยาวเป็นงานเปล่า; 120 วินาทีเผื่อเสียงรอสายช่วงต้น ถ้าเสียงพูดเริ่มหลัง 120 วินาที ภาษาที่ตรวจได้จะไม่มีความหมาย (เหมือนไฟล์เงียบ); `duration` และการถอดเสียงยังใช้ทั้งไฟล์
 - `duration` คำนวณจากความยาว audio ที่ decode ได้ — ความหมายเดียวกันทั้ง 2 engine
 - พารามิเตอร์อื่นของ `transcribe()` ใช้ default ของ library (เช่น `beam_size=5`)
 
@@ -79,7 +83,7 @@ def transcribe_file(whisper, path, language=None, vad=True, pathumma=None) -> di
   `hf_hub_download("nectec/Pathumma-stt-th-fastconformer-rnnt-large", "pathumma-stt-th-fastconformer-rnnt-large.nemo")` แล้ว `ASRModel.restore_from(path, map_location=device).eval()` — `from_pretrained` ใช้ไม่ได้กับ repo นี้บน NeMo 3.0 (repo มีแค่ไฟล์ `.nemo` ไม่ใช่ snapshot ที่แตกไฟล์แล้ว)
 - ไม่ได้ติดตั้ง NeMo แต่เลือก `--engine pathumma` → exit 1 พร้อมข้อความให้ `pip install -r requirements-pathumma.txt`
 - โหลดทั้งคู่ครั้งเดียวต่อ batch; โหลดไม่สำเร็จ = fatal (exit 1)
-- `--compute-type` มีผลกับ Whisper เท่านั้น; Pathumma รันด้วย dtype default ของ NeMo
+- `--compute-type` มีผลกับ Whisper เท่านั้น; Pathumma โหลดเป็น fp32 และใช้ autocast bf16/fp16 ตอนถอดบน CUDA (ดู Core)
 
 ## CLI — `main.py`
 

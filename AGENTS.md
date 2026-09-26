@@ -28,6 +28,8 @@ This Mac has no NVIDIA GPU: CUDA, `--device cuda`, and `docker build` cannot be 
 - Pathumma loads via `hf_hub_download(...)` + `ASRModel.restore_from(...)`. `from_pretrained` fails for this repo on NeMo 3.0 (the repo ships a single `.nemo` archive).
 - `detect_language()` gets `vad_filter=vad`, matching the whisper engine; without it, leading ring tones/silence drop confidence on real calls.
 - Pathumma full attention is O(n²) memory: files over `LONG_AUDIO_SEC` switch to local attention per call and switch back in `finally`. Removing this lets one long call swap the machine to a halt.
+- Pathumma on CUDA runs under `torch.autocast` (bf16, else fp16), chosen from `model.device`. `torch` is imported inside that branch only: it ships with NeMo, not `requirements.txt`.
+- `detect_language()` gets only the first `LANG_DETECT_SEC` of audio (it reads ~30 s of speech; VAD over a whole call is wasted). Duration and transcription still use the whole file.
 - With `--language` forced, `probability` is written empty on purpose (Whisper reports a meaningless 1.0).
 - Docker: arguments after the image name replace the whole default `CMD`, so a pathumma run passes every flag.
 - `.dockerignore` is an allowlist: a new file the `Dockerfile` copies must be added there too. README keeps Windows (PowerShell `${PWD}`) and Linux (`$(pwd)`) variants of each `docker run`; edit both.
