@@ -13,6 +13,8 @@ Batch `.mp3` → CSV transcriber. Two engines: `whisper` (faster-whisper) and `p
 
 Every change ends with this passing. Tests are stdlib-only and must stay runnable with plain `python` (pytest is optional, not a dependency). They fake the models: patch `transcriber.decode_audio`, `main.load_whisper`, `main.load_pathumma`. Real-model runs are manual smoke checks, e.g. `.venv/bin/python main.py -i ./audio -o <scratch>/out.csv`.
 
+No `.venv` (e.g. a cloud session): install `faster-whisper` into a scratch venv and run the tests with it; HuggingFace downloads may be blocked there, so real-model runs are not possible.
+
 This Mac has no NVIDIA GPU: CUDA, `--device cuda`, and `docker build` cannot be verified here — say so in the report instead of claiming them.
 
 ## Boundaries
@@ -30,6 +32,7 @@ This Mac has no NVIDIA GPU: CUDA, `--device cuda`, and `docker build` cannot be 
 - Pathumma full attention is O(n²) memory: files over `LONG_AUDIO_SEC` switch to local attention per call and switch back in `finally`. Removing this lets one long call swap the machine to a halt.
 - Pathumma on CUDA runs under `torch.autocast` (bf16, else fp16), chosen from `model.device`. `torch` is imported inside that branch only: it ships with NeMo, not `requirements.txt`.
 - `detect_language()` gets only the first `LANG_DETECT_SEC` of audio (it reads ~30 s of speech; VAD over a whole call is wasted). Duration and transcription still use the whole file.
+- A hard kill (OS/Docker OOM, `Killed`, segfault) writes no row for the file in progress, so resume restarts on it and can die again. Only Python exceptions become `error` rows. There is no per-file timeout.
 - With `--language` forced, `probability` is written empty on purpose (Whisper reports a meaningless 1.0).
 - Docker: arguments after the image name replace the whole default `CMD`, so a pathumma run passes every flag.
 - `.dockerignore` is an allowlist: a new file the `Dockerfile` copies must be added there too. README keeps Windows (PowerShell `${PWD}`) and Linux (`$(pwd)`) variants of each `docker run`; edit both.

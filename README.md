@@ -165,6 +165,8 @@ docker run --rm --gpus all -v "$(pwd)/model_cache:/root/.cache/huggingface" -v "
 | `[FATAL] Failed to load model: ... CUDA driver version is insufficient` | NVIDIA driver เก่ากว่า CUDA 12.6 — อัปเดต driver |
 | container หยุดเอง / `Killed` ตอนโหลด model (Windows) | WSL ได้ RAM ไม่พอ — ดูหัวข้อถัดไป |
 | ไฟล์ยาว ๆ เป็นแถว `error` ข้อความมี `out of memory` | หน่วยความจำ GPU ไม่พอสำหรับไฟล์นั้น — ลอง `--compute-type int8_float16` ใช้ `--engine whisper` กับไฟล์นั้น หรือตัดไฟล์ให้สั้นลง |
+| หยุด / `Killed` ระหว่างถอดเสียง และรันใหม่ก็หยุดที่ไฟล์เดิม | RAM ไม่พอสำหรับไฟล์นั้น (มักเป็นไฟล์ยาวในโหมด `pathumma`) process ถูกฆ่าก่อนบันทึก error — เพิ่ม RAM ให้ WSL (หัวข้อถัดไป) หรือย้ายไฟล์นั้นออกจาก `audio_files/` ชั่วคราว |
+| ขึ้น `[n/N] ชื่อไฟล์` แล้วเงียบนาน | ยังทำงานอยู่ — ไฟล์ยาวบน CPU อาจใช้เวลาเป็นชั่วโมง; engine whisper ไม่แสดงความคืบหน้าระหว่างไฟล์ |
 | ทุกไฟล์ขึ้น `Nothing to do` | CSV เดิมใน `results/` ทำครบแล้ว — ลบไฟล์หรือเปลี่ยนชื่อ `-o` ถ้าต้องการทำใหม่ |
 
 **เพิ่ม RAM ให้ WSL (Windows):** Docker Desktop ให้ WSL ใช้ RAM ได้ราวครึ่งหนึ่งของเครื่อง ถ้าไม่พอ สร้างไฟล์ `%UserProfile%\.wslconfig`:

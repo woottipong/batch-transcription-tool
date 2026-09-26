@@ -1,7 +1,7 @@
 # Batch MP3 Transcription Tool — Design (v1)
 
 Date: 2026-09-21
-Status: Approved design, pending implementation plan
+Status: Implemented (v1) — ปรับล่าสุด 2026-09-26
 
 ## Goal
 
@@ -10,7 +10,7 @@ CLI ที่ถอดเสียงไฟล์ `.mp3` ทั้ง directory 
 - `whisper` (default) — `faster-whisper` ทำทั้งตรวจภาษาและถอดเสียง
 - `pathumma` — `nectec/Pathumma-stt-th-fastconformer-rnnt-large` (NVIDIA NeMo) ถอดไฟล์ไทย/อังกฤษ; Whisper ยังใช้ตรวจภาษา และถอดไฟล์ภาษาอื่น
 
-ใช้ได้ทั้ง Mac (dev: `small` / CPU / int8) และ GPU server ผ่าน Docker (prod: `large-v3-turbo` / CUDA / float16)
+ใช้ได้ทั้ง Mac (dev: `small` / CPU / int8) และ GPU server ผ่าน Docker (prod: `large-v3` / CUDA / float16 — `large-v3` ภาษาไทยแม่นกว่า `large-v3-turbo`)
 
 ## Files
 
@@ -33,6 +33,8 @@ from faster_whisper import decode_audio
 
 PATHUMMA_LANGS = {"th", "en"}
 SAMPLE_RATE = 16000
+LONG_AUDIO_SEC = 300   # Pathumma: ยาวกว่านี้ใช้ local attention
+LANG_DETECT_SEC = 120  # ส่งให้ detect_language() แค่ช่วงต้นไฟล์
 
 def transcribe_file(whisper, path, language=None, vad=True, pathumma=None) -> dict:
     audio = decode_audio(str(path), sampling_rate=SAMPLE_RATE)  # decode ครั้งเดียว ใช้กับทั้ง 2 model
@@ -46,7 +48,7 @@ def transcribe_file(whisper, path, language=None, vad=True, pathumma=None) -> di
         if language:
             lang, prob = language, None
         else:
-            lang, prob, _ = whisper.detect_language(audio, vad_filter=vad)
+            lang, prob, _ = whisper.detect_language(audio[:LANG_DETECT_SEC * SAMPLE_RATE], vad_filter=vad)
         if lang in PATHUMMA_LANGS:
             text, engine = pathumma_transcribe(pathumma, audio), "pathumma"
         else:
@@ -63,8 +65,9 @@ def transcribe_file(whisper, path, language=None, vad=True, pathumma=None) -> di
     }
 ```
 
-`pathumma_transcribe(model, audio) -> str` เรียก `model.transcribe([audio])` แล้วดึงข้อความจากผลลัพธ์ตัวแรก (NeMo 2.x คืน `Hypothesis` ที่มี `.text`; รูปแบบผลลัพธ์ต่างกันตามเวอร์ชัน — ต้องยืนยันตอน implement)
+`pathumma_transcribe(model, audio) -> str` เรียก `model.transcribe([audio], verbose=False)` แล้วดึงข้อความจากผลลัพธ์ตัวแรก (NeMo 2.x คืน `Hypothesis` ที่มี `.text`; รูปแบบผลลัพธ์ต่างกันตามเวอร์ชัน — ต้องยืนยันตอน implement)
 
+- ไฟล์ยาวกว่า `LONG_AUDIO_SEC` (300 วินาที) สลับเป็น local attention (`rel_pos_local_attn`, `[128, 128]`) เฉพาะไฟล์นั้น แล้วสลับกลับเป็น `rel_pos` ใน `finally` — full attention ใช้หน่วยความจำกำลังสองตามความยาว (ไฟล์ 11.6 นาทีกิน swap 19 GB บน CPU); ไฟล์สั้นคง full attention เพราะแม่นกว่า
 - เรียกด้วย `verbose=False` — ไม่แสดง progress bar ของ NeMo ทุกไฟล์ (console มี progress ต่อไฟล์ของ `main.py` อยู่แล้ว)
 - บน CUDA ครอบด้วย `torch.autocast` เป็น bf16 (ถ้า GPU รองรับ) ไม่งั้น fp16 — เร็วขึ้นราว 2 เท่าและใช้ VRAM น้อยลง; NeMo ปิด autocast ใน mel preprocessor เอง (STFT ยังเป็น fp32); GPU ที่ไม่รองรับ bf16 (ก่อน Ampere เช่น T4) NeMo คำนวณ attention เป็น fp32 เอง (`avoid_float16_autocast_context`) — หน่วยความจำส่วน attention ที่โตแบบกำลังสองจึงไม่ลดลง อย่าอาศัย autocast ในการขยับ `LONG_AUDIO_SEC`; ตัดสินจาก `model.device` ไม่เพิ่ม parameter ให้ `transcribe_file()`; `torch` import ใน branch นี้เท่านั้น (มากับ NeMo) — บน CPU รัน fp32 เหมือนเดิม; ยังไม่ได้ยืนยันความแม่นบน GPU จริง
 
@@ -122,7 +125,7 @@ Default คือ dev profile; production ส่ง flag เอง (หรือ
 
 ```text
 Engine: pathumma
-Model: large-v3-turbo
+Model: large-v3
 Device: cuda
 
 Found 20 files (5 already done)
@@ -181,11 +184,13 @@ RUN python3 -m venv /venv
 ENV PATH=/venv/bin:$PATH
 WORKDIR /app
 COPY requirements.txt requirements-pathumma.txt ./
+# PyPI's Linux torch wheels target CUDA 13 (driver >= 580); match the base image's CUDA 12.6 instead
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu126
 RUN pip install --no-cache-dir -r requirements-pathumma.txt
 COPY main.py transcriber.py ./
 ENTRYPOINT ["python", "main.py"]
 CMD ["--input", "/data/input", "--output", "/data/output/result.csv", \
-     "--model", "large-v3-turbo", "--device", "cuda", "--compute-type", "float16"]
+     "--model", "large-v3", "--device", "cuda", "--compute-type", "float16"]
 ```
 
 ```bash
@@ -194,10 +199,11 @@ docker run --rm --gpus all \
   -v $(pwd)/audio_files:/data/input \
   -v $(pwd)/results:/data/output \
   batch-transcriber -i /data/input -o /data/output/result.csv \
-  --engine pathumma --model large-v3-turbo --device cuda --compute-type float16
+  --engine pathumma --model large-v3 --device cuda --compute-type float16
 ```
 
 - image เดียวรองรับทั้ง 2 engine; CMD default = whisper production
+- ติดตั้ง torch จาก index `cu126` ก่อน NeMo — wheel บน PyPI เป็น CUDA 13 ต้องใช้ driver ≥ 580
 - base image มี cuDNN 9 ในตัว (faster-whisper ≥1.1 / CTranslate2 ≥4.5 ต้องการ CUDA 12 + cuDNN 9)
 - Ubuntu 24.04 มี Python 3.12 (ผ่านเงื่อนไข 3.11+) — ไม่ใช้ deadsnakes
 - `python3-dev` + `build-essential` เผื่อ dependency ของ NeMo ที่ต้อง compile — ตัดออกได้ถ้า build ผ่านโดยไม่ต้องใช้
@@ -229,6 +235,12 @@ patch `transcriber.decode_audio` ให้คืน list ความยาว 1
    - รันซ้ำ (fake model ไม่ raise แล้ว) → เรียก transcribe เฉพาะไฟล์ที่เคย error, exit 0, ไม่มีแถวซ้ำ
 2. **Routing (pathumma)** — fake `detect_language` คืน `th` สำหรับไฟล์หนึ่ง และ `ja` อีกไฟล์ → คอลัมน์ `engine` เป็น `pathumma` / `whisper` ตามลำดับ และ fake Pathumma ถูกเรียกเฉพาะไฟล์ `th`
 3. **Header ไม่ตรง** — output เป็น CSV อื่น → exit 1, ไฟล์ไม่ถูกแก้ไข
+4. **บังคับภาษา** — `--language th` → `probability` ว่าง
+5. **Local attention** — ไฟล์ยาวกว่า `LONG_AUDIO_SEC` สลับ attention แล้วสลับกลับ แม้ transcribe จะ raise
+6. **ตรวจภาษาจากช่วงต้น** — `detect_language()` ได้แค่ `LANG_DETECT_SEC` แรก แต่ `duration` ยังเป็นความยาวเต็ม
+7. **Autocast** — fake `torch` ใน `sys.modules`: CUDA ใช้ bf16 (หรือ fp16 ถ้าไม่รองรับ), CPU ไม่ใช้ autocast
+
+`Audio` (fake decoded audio) เป็น list ที่ slice แล้วยังคงชื่อไฟล์ — fake model ใช้ชื่อไฟล์ตัดสินผลลัพธ์
 
 Smoke test ด้วยมือบน Mac:
 - whisper: model `small` จริง กับ MP3 ไทย 1, อังกฤษ 1, ไฟล์เสีย 1 (text เปลี่ยนนามสกุลเป็น `.mp3`), ไฟล์เงียบ 1 (ถ้ามี) — เปิดผลใน Excel ตรวจภาษาไทย
@@ -239,10 +251,12 @@ GPU/Docker ทดสอบบน server จริงเท่านั้น (�
 ## Known limitations
 
 - Excel จำกัด 32,767 ตัวอักษรต่อ cell — transcription ไฟล์ยาว (~1 ชม.) อาจถูกตัดเมื่อเปิดใน Excel (ไฟล์ CSV เองถูกต้อง)
-- Whisper ตรวจภาษาจาก ~30 วินาทีแรก — ไฟล์ที่ขึ้นต้นด้วยภาษาอื่นอาจถูกระบุผิด และถูก route ไปผิด engine
+- Whisper ตรวจภาษาจากเสียงพูด ~30 วินาทีแรกภายใน `LANG_DETECT_SEC` — เสียงพูดที่เริ่มหลัง 120 วินาทีจะได้ภาษาที่ไม่มีความหมาย; ไฟล์ที่ขึ้นต้นด้วยภาษาอื่นอาจถูกระบุผิด และถูก route ไปผิด engine
 - ไฟล์ที่ไม่มีเสียงพูดอาจได้ `detected_lang` ที่ไม่มีความหมาย
 - ครั้งแรกดาวน์โหลด model จาก HuggingFace — server ที่ไม่มีอินเทอร์เน็ตใช้ `--model /path/to/model` (Whisper); Pathumma ต้องมี model ใน cache ล่วงหน้า
-- Pathumma ใช้ full attention — ไฟล์ยาวอาจทำ VRAM เต็ม (ไฟล์นั้นจะเป็นแถว `error`, batch ไม่ล้ม) ทางอัปเกรด: `model.change_attention_model("rel_pos_local_attn", [128, 128])` ตอนโหลด
+- Pathumma ไฟล์ยาวไม่เกิน `LONG_AUDIO_SEC` ยังใช้ full attention — ถ้าหน่วยความจำไม่พอ: GPU OOM → แถว `error` (batch ไม่ล้ม); แต่ถ้า OS/Docker ฆ่า process (`Killed`, exit 137) จะไม่มีแถวของไฟล์นั้น และรันต่อจะเริ่มที่ไฟล์เดิมแล้วตายซ้ำ — ดูเหมือน "ค้างที่ไฟล์เดิม"; แก้ด้วยเพิ่ม RAM/ลด `LONG_AUDIO_SEC` หรือย้ายไฟล์นั้นออก
+- ไม่มี timeout ต่อไฟล์ — ถ้า native code (CUDA/FFmpeg) ค้าง ทั้ง batch รอ; ทำได้ต้องแยก process ต่อไฟล์ (design change)
+- engine whisper ไม่แสดงความคืบหน้าระหว่างถอดไฟล์ — `large-v3` บน CPU กับไฟล์ยาวอาจเงียบนานจนดูเหมือนค้าง
 - `--engine pathumma` โหลด 2 model พร้อมกัน — ใช้ VRAM มากกว่า engine whisper
 - NeMo บน Mac (CPU) ติดตั้งได้ยากกว่าและช้า — ใช้เพื่อยืนยัน flow เท่านั้น
 
