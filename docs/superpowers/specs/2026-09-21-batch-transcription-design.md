@@ -66,7 +66,7 @@ def transcribe_file(whisper, path, language=None, vad=True, pathumma=None) -> di
 `pathumma_transcribe(model, audio) -> str` เรียก `model.transcribe([audio])` แล้วดึงข้อความจากผลลัพธ์ตัวแรก (NeMo 2.x คืน `Hypothesis` ที่มี `.text`; รูปแบบผลลัพธ์ต่างกันตามเวอร์ชัน — ต้องยืนยันตอน implement)
 
 - เรียกด้วย `verbose=False` — ไม่แสดง progress bar ของ NeMo ทุกไฟล์ (console มี progress ต่อไฟล์ของ `main.py` อยู่แล้ว)
-- บน CUDA ครอบด้วย `torch.autocast` เป็น bf16 (ถ้า GPU รองรับ) ไม่งั้น fp16 — เร็วขึ้นราว 2 เท่าและใช้ VRAM น้อยลง; NeMo ปิด autocast ใน mel preprocessor เอง (STFT ยังเป็น fp32); ตัดสินจาก `model.device` ไม่เพิ่ม parameter ให้ `transcribe_file()`; `torch` import ใน branch นี้เท่านั้น (มากับ NeMo) — บน CPU รัน fp32 เหมือนเดิม; ยังไม่ได้ยืนยันความแม่นบน GPU จริง
+- บน CUDA ครอบด้วย `torch.autocast` เป็น bf16 (ถ้า GPU รองรับ) ไม่งั้น fp16 — เร็วขึ้นราว 2 เท่าและใช้ VRAM น้อยลง; NeMo ปิด autocast ใน mel preprocessor เอง (STFT ยังเป็น fp32); GPU ที่ไม่รองรับ bf16 (ก่อน Ampere เช่น T4) NeMo คำนวณ attention เป็น fp32 เอง (`avoid_float16_autocast_context`) — หน่วยความจำส่วน attention ที่โตแบบกำลังสองจึงไม่ลดลง อย่าอาศัย autocast ในการขยับ `LONG_AUDIO_SEC`; ตัดสินจาก `model.device` ไม่เพิ่ม parameter ให้ `transcribe_file()`; `torch` import ใน branch นี้เท่านั้น (มากับ NeMo) — บน CPU รัน fp32 เหมือนเดิม; ยังไม่ได้ยืนยันความแม่นบน GPU จริง
 
 - ไม่จับ exception — ผู้เรียก (CLI หรือ UI ในอนาคต) ตัดสินใจเอง
 - คืน type จริง (`bool`, `float`, `None`); การแปลงเป็นข้อความ CSV เป็นหน้าที่ของ `main.py`
