@@ -1,5 +1,6 @@
 import csv
 import io
+import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -13,14 +14,21 @@ import transcriber
 class Audio(list):
     """Fake decoded audio: 2 s of silence tagged with its file name."""
 
-    def __init__(self, path):
-        super().__init__([0.0] * transcriber.SAMPLE_RATE * 2)
+    def __init__(self, path, seconds=2):
+        super().__init__([0.0] * transcriber.SAMPLE_RATE * seconds)
         self.name = Path(path).name
+
+    def __getitem__(self, i):  # slices keep the name, as numpy views keep the data
+        if isinstance(i, slice):
+            part = Audio(self.name, 0)
+            part.extend(list.__getitem__(self, i))
+            return part
+        return list.__getitem__(self, i)
 
 
 class FakeWhisper:
     def __init__(self, langs, fail=()):
-        self.langs, self.fail, self.calls = langs, set(fail), []
+        self.langs, self.fail, self.calls, self.detect_lens = langs, set(fail), [], []
 
     def transcribe(self, audio, language=None, vad_filter=True):
         self.calls.append(audio.name)
@@ -30,6 +38,7 @@ class FakeWhisper:
         return [SimpleNamespace(text=" สวัสดี "), SimpleNamespace(text="ครับ")], info
 
     def detect_language(self, audio, vad_filter=False):
+        self.detect_lens.append(len(audio))
         return self.langs[audio.name], 0.99837, []
 
 
@@ -37,7 +46,8 @@ class FakePathumma:
     def __init__(self):
         self.calls = []
 
-    def transcribe(self, audios):
+    def transcribe(self, audios, verbose=True):
+        assert verbose is False  # no tqdm bar per file
         self.calls.append(audios[0].name)
         return [SimpleNamespace(text="ภาษาไทย")]
 
@@ -48,9 +58,9 @@ def make_input(tmp, names):
         (tmp / "in" / name).write_bytes(b"")
 
 
-def run(tmp, whisper, pathumma=None, extra=(), out="r.csv"):
+def run(tmp, whisper, pathumma=None, extra=(), out="r.csv", seconds=2):
     argv = ["-i", str(tmp / "in"), "-o", str(tmp / "out" / out), *extra]
-    with patch.object(transcriber, "decode_audio", side_effect=lambda p, sampling_rate: Audio(p)), \
+    with patch.object(transcriber, "decode_audio", side_effect=lambda p, sampling_rate: Audio(p, seconds)), \
          patch.object(main, "load_whisper", return_value=whisper), \
          patch.object(main, "load_pathumma", return_value=pathumma), \
          redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -142,7 +152,7 @@ def test_pathumma_long_audio_uses_local_attention_then_restores():
         def change_attention_model(self, mode, context):
             self.modes.append((mode, context))
 
-        def transcribe(self, audios):
+        def transcribe(self, audios, verbose=True):
             if self.fail:
                 raise RuntimeError("out of memory")
             return [SimpleNamespace(text="ok")]
@@ -163,6 +173,58 @@ def test_pathumma_long_audio_uses_local_attention_then_restores():
     except RuntimeError:
         pass
     assert m.modes[-1] == ("rel_pos", [-1, -1])  # restored even when transcription fails
+
+
+def test_language_detection_reads_only_the_head():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        make_input(tmp, ["th.mp3"])
+        w, pt = FakeWhisper({"th.mp3": "th"}), FakePathumma()
+        seconds = transcriber.LANG_DETECT_SEC + 60
+        assert run(tmp, w, pt, extra=["--engine", "pathumma"], seconds=seconds) == 0
+        assert w.detect_lens == [transcriber.LANG_DETECT_SEC * transcriber.SAMPLE_RATE]
+        row = read_rows(tmp / "out" / "r.csv")[0]
+        assert row["duration"] == f"{seconds:.2f}"  # duration and Pathumma still see the whole file
+
+
+def test_pathumma_autocasts_on_cuda_only():
+    events = []
+
+    class Autocast:
+        def __init__(self, device, dtype):
+            self.args = (device, dtype)
+
+        def __enter__(self):
+            events.append(("enter", *self.args))
+
+        def __exit__(self, *exc):
+            events.append(("exit",))
+
+    torch = SimpleNamespace(bfloat16="bf16", float16="fp16", autocast=Autocast,
+                            cuda=SimpleNamespace(is_bf16_supported=lambda: bf16))
+
+    class Model:
+        def __init__(self, device):
+            self.device = SimpleNamespace(type=device)
+
+        def transcribe(self, audios, verbose=True):
+            events.append(("transcribe",))
+            return [SimpleNamespace(text="ok")]
+
+    audio = [0.0] * transcriber.SAMPLE_RATE
+    with patch.dict(sys.modules, {"torch": torch}):
+        bf16 = True
+        assert transcriber.pathumma_transcribe(Model("cuda"), audio) == "ok"
+        assert events == [("enter", "cuda", "bf16"), ("transcribe",), ("exit",)]
+
+        events.clear()
+        bf16 = False  # pre-Ampere GPUs
+        transcriber.pathumma_transcribe(Model("cuda"), audio)
+        assert events[0] == ("enter", "cuda", "fp16")
+
+        events.clear()
+        transcriber.pathumma_transcribe(Model("cpu"), audio)
+        assert events == [("transcribe",)]
 
 
 if __name__ == "__main__":

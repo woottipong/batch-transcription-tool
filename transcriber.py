@@ -1,9 +1,13 @@
+from contextlib import nullcontext
+
 from faster_whisper import decode_audio
 
 SAMPLE_RATE = 16000
 PATHUMMA_LANGS = {"th", "en"}
 # Pathumma's full attention needs memory quadratic in length: an 11.6-min call filled 19 GB of swap on CPU
 LONG_AUDIO_SEC = 300
+# detect_language() reads ~30 s of speech; VAD over a whole long call is wasted work. Leaves room for ring tones.
+LANG_DETECT_SEC = 120
 
 
 def _whisper_text(whisper, audio, language, vad):
@@ -12,12 +16,22 @@ def _whisper_text(whisper, audio, language, vad):
     return " ".join(s.text.strip() for s in segments), info
 
 
+def _half_precision(model):
+    """bf16/fp16 autocast on CUDA: ~2x faster, less VRAM. NeMo keeps the mel preprocessor in fp32 itself."""
+    if getattr(getattr(model, "device", None), "type", None) != "cuda":
+        return nullcontext()
+    import torch  # installed with NeMo; requirements.txt stays faster-whisper only
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    return torch.autocast("cuda", dtype=dtype)
+
+
 def pathumma_transcribe(model, audio) -> str:
     long = len(audio) > LONG_AUDIO_SEC * SAMPLE_RATE
     if long:  # local attention: linear memory, slight accuracy cost, so short files keep full attention
         model.change_attention_model("rel_pos_local_attn", [128, 128])
     try:
-        result = model.transcribe([audio])[0]
+        with _half_precision(model):
+            result = model.transcribe([audio], verbose=False)[0]
     finally:
         if long:
             model.change_attention_model("rel_pos", [-1, -1])
@@ -33,7 +47,8 @@ def transcribe_file(whisper, path, language=None, vad=True, pathumma=None) -> di
         if language:
             lang, prob = language, None
         else:
-            lang, prob, _ = whisper.detect_language(audio, vad_filter=vad)  # same VAD as whisper engine, so detection matches
+            head = audio[:LANG_DETECT_SEC * SAMPLE_RATE]
+            lang, prob, _ = whisper.detect_language(head, vad_filter=vad)  # same VAD as whisper engine, so detection matches
         if lang in PATHUMMA_LANGS:
             text, engine = pathumma_transcribe(pathumma, audio), "pathumma"
         else:
